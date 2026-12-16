@@ -5,7 +5,26 @@ import sys
 
 import pytest
 
-from ml_failure_lab.split_check import check_split
+from ml_failure_lab.split_check import check_split, normalize_feature
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("1", "1"),
+        ("1.0", "1"),
+        ("1.00", "1"),
+        ("  HELLO  ", "hello"),
+        ("1a", "1a"),
+        ("nan", "nan"),
+        ("inf", "inf"),
+        ("-inf", "-inf"),
+        ("0.50", "0.5"),
+        ("9007199254740993", "9007199254740993"),
+    ],
+)
+def test_normalize_feature(value, expected):
+    assert normalize_feature(value) == expected
 
 
 def write_csv(path, rows, header=("source_id", "feature")):
@@ -14,6 +33,23 @@ def write_csv(path, rows, header=("source_id", "feature")):
         writer.writerow(header)
         writer.writerows(rows)
     return path
+
+
+def test_numeric_feature_normalization(tmp_path):
+    train = write_csv(tmp_path / "train.csv", [("A", "1")])
+
+    test = write_csv(tmp_path / "test.csv", [("B", "1.0")])
+
+    exact = check_split(train, test, "source_id", ["feature"])
+
+    normalized = check_split(train, test, "source_id", ["feature"], normalize_features=True)
+
+    assert exact["exact_feature_overlap"]["distinct_shared_rows"] == 0
+
+    assert normalized["exact_feature_overlap"]["distinct_shared_rows"] == 1
+
+    assert exact["shared_ids"] == 0
+    assert normalized["shared_ids"] == 0
 
 
 def test_shared_ids_are_informational_unless_new_ids_are_required(tmp_path):
@@ -31,6 +67,55 @@ def test_shared_ids_are_informational_unless_new_ids_are_required(tmp_path):
     }
     assert report["shared_id_examples"] == ["private-A"]
     assert check_split(train, test, "source_id", require_new_ids=True)["status"] == "FAIL"
+
+
+def test_cli_numeric_feature_normalization(tmp_path):
+    train = write_csv(tmp_path / "train.csv", [("A", "1")])
+    test = write_csv(tmp_path / "test.csv", [("B", "1.0")])
+
+    args = [
+        sys.executable,
+        "-m",
+        "ml_failure_lab",
+        "check-split",
+        str(train),
+        str(test),
+        "--id-column",
+        "source_id",
+        "--features",
+        "feature",
+        "--json",
+    ]
+
+    exact = subprocess.run(args, text=True, capture_output=True, check=False)
+
+    normalized = subprocess.run(
+        [*args, "--normalize-features"], text=True, capture_output=True, check=False
+    )
+
+    assert exact.returncode == 0
+    assert normalized.returncode == 0
+
+    exact_report = json.loads(exact.stdout)
+    normalized_report = json.loads(normalized.stdout)
+
+    assert exact_report["exact_feature_overlap"]["distinct_shared_rows"] == 0
+
+    assert normalized_report["exact_feature_overlap"]["distinct_shared_rows"] == 1
+
+
+def test_large_integers_remain_distinct():
+    a = normalize_feature("9007199254740992")
+    b = normalize_feature("9007199254740993")
+
+    assert a != b
+
+
+def test_precise_decimals_remain_distinct():
+    a = normalize_feature("0.123456789012345678901234567891")
+    b = normalize_feature("0.123456789012345678901234567892")
+
+    assert a != b
 
 
 def test_duplicate_features_do_not_prove_shared_source_identity(tmp_path):

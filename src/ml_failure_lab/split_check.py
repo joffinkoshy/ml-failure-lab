@@ -3,6 +3,7 @@
 import csv
 from collections import Counter
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 
 
@@ -23,8 +24,24 @@ def parse_timestamp(path: Path, line: int, value: str) -> datetime:
 
 
 def normalize_feature(value: str) -> str:
-    """Trim, collapse inner whitespace and casefold a feature value."""
-    return " ".join(value.split()).casefold()
+    """Normalize feature text and numerical representations."""
+    text = " ".join(value.split()).casefold()
+
+    try:
+        num = Decimal(text)
+
+        if not num.is_finite():
+            return text
+
+        if num == num.to_integral_value():
+            return str(int(num))
+
+        with localcontext() as ctx:
+            ctx.prec = max(ctx.prec, len(num.as_tuple().digits))
+            return str(num.normalize())
+
+    except InvalidOperation:
+        return text
 
 
 def read_rows(
